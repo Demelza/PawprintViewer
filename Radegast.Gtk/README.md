@@ -63,6 +63,11 @@ and a password-save failure is reported in that account's Nearby Chat.
   the current simulator's coarse-location updates. Use `/9 testcommand on` to
   send `testcommand on` on channel 9; signed channel numbers are accepted, and
   `/0 message` sends public chat. Channel commands respect RLV channel locks.
+- Private script replies from objects appear in Nearby Chat. Object, name and
+  owner text mutes apply to object chat and private script replies. Nearby Chat,
+  IMs and Group Chats recognize both `/me waves` and `/me's coat is blue`.
+- Login restores the avatar's facing direction from the grid. If the login
+  reply omits it, the viewer uses the first available arrival direction.
 - Account-specific logout and unread nearby-chat counts for background accounts.
 - Account tabs are ordered Nearby Chat, Friends, IMs, Group Chats, Inventory,
   Attachments, Objects, Map, and Account Settings.
@@ -284,9 +289,8 @@ and a password-save failure is reported in that account's Nearby Chat.
   one-time MFA codes are never replayed. Reconnect keeps the current account's
   conversations/drafts and refreshes its inventory cache. These preference files
   contain no passwords; reconnect uses the credentials already held in memory.
-  The unused UDP scene texture worker is disabled: LibreMetaverse 3.1.5 otherwise
-  restarts it with a cancelled delay token after reconnect, causing an idle CPU
-  spike. World-map tile downloads and HTTP appearance textures stay enabled.
+  The unused UDP scene texture worker stays disabled across reconnects.
+  World-map tile downloads and HTTP appearance textures stay enabled.
 - **Teleport on region restart** in Account Settings is off by default. Set a
   temporary **region**, **X/Y/Z**, and **Return delay (minutes)** (default 5,
   range 1–1440). Preferences are saved for this account and grid. Structured

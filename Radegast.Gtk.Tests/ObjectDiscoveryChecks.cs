@@ -5,6 +5,38 @@ using Radegast.Gtk;
 
 internal static class ObjectDiscoveryChecks
 {
+    public static Task LoginFacing()
+    {
+        using var a = new AccountSession(action => action());
+        using var f = new Fixture(a);
+        var scene = Field<SceneObjectDiscovery>(a, "_objectDiscovery");
+        var movement = f.Client.Self.Movement;
+        var packets = f.CapturePackets();
+        f.Simulator.AgentMovementComplete = true;
+        Connect(Vector3.UnitY);
+        scene.Refresh();
+        var first = packets().OfType<AgentUpdatePacket>().First().AgentData;
+        Check(Faces(first.BodyRotation, Vector3.UnitY) && Faces(first.HeadRotation, Vector3.UnitY),
+            "The first movement update overwrote the login direction");
+        Connect(Vector3.Zero);
+        Arrive(-Vector3.UnitX);
+        Check(Faces(movement.BodyRotation, -Vector3.UnitX) && Faces(movement.HeadRotation, -Vector3.UnitX),
+            "Missing login direction did not fall back to movement completion on reconnect");
+        Arrive(Vector3.UnitY);
+        Check(Faces(movement.BodyRotation, -Vector3.UnitX), "A later region change replaced the avatar's heading");
+        return Task.CompletedTask;
+
+        static bool Faces(Quaternion rotation, Vector3 expected) => Vector3.Distance(Vector3.UnitX * rotation, expected) < .001f;
+        void Connect(Vector3 direction)
+        {
+            typeof(AgentManager).GetProperty(nameof(AgentManager.LookAt))!.SetValue(f.Client.Self, direction);
+            typeof(NetworkManager).GetMethod("OnLoginProgress", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(f.Client.Network, [new LoginProgressEventArgs(LoginStatus.ConnectingToSim, "Connecting", "")]);
+        }
+        void Arrive(Vector3 direction) => typeof(SceneObjectDiscovery).GetMethod("OnMovement", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(scene, [null, new PacketReceivedEventArgs(new AgentMovementCompletePacket { Data = { LookAt = direction } }, f.Simulator)]);
+    }
+
     public static Task CameraAndSeatedPosition()
     {
         using var h = new ReconnectHarness(); h.Connect();
@@ -17,7 +49,8 @@ internal static class ObjectDiscoveryChecks
         var update = packets().OfType<AgentUpdatePacket>().Last();
         Check(update.AgentData.CameraCenter == f.Client.Self.RelativePosition && update.AgentData.Far == 64,
             "The object's interest camera stayed at ground level or outside the avatar's local area");
-        Check(f.Client.Settings.Agent.MultipleSims && f.Client.Settings.World.AlwaysRequestObjects && !f.Client.Settings.World.CachePrimitives &&
+        Check(f.Client.Settings.Agent.MultipleSims && f.Client.Settings.Agent.FastRegionCrossing &&
+            f.Client.Settings.World.AlwaysRequestObjects && !f.Client.Settings.World.CachePrimitives &&
             !f.Client.Settings.TexturePipeline.Enabled, "Discovery disabled neighbor/cache recovery or re-enabled scene textures");
         var root = f.Prim(300); root.Position = new(200, 150, 2400); root.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2);
         var seat = f.Prim(301, root.LocalID); seat.Position = new(2, 3, 0);

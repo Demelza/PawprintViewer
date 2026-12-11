@@ -219,9 +219,7 @@ internal class ChatConversationsPanel : Box
             var message = _selected.Messages[(int)(_renderedIndex - first)];
             var from = _groupChats ? _session.DisplayGroupSender(message) : message.Outgoing ? _session.Name : name;
             var time = message.Timestamp.Date == DateTime.Today ? message.Timestamp.ToString("HH:mm") : message.Timestamp.ToString("yyyy-MM-dd HH:mm");
-            var text = message.Text.StartsWith("/me ", StringComparison.OrdinalIgnoreCase)
-                ? $"[{time}] {from} {message.Text[4..]}" : $"[{time}] {from}: {message.Text}";
-            _history.AppendLine(text);
+            _history.AppendLine($"[{time}] {ChatMessage.Format(from, message.Text)}");
         }
         _rendered = _selected;
         _renderedName = name;

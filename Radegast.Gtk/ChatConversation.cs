@@ -3,7 +3,14 @@ using LibreMetaverse;
 namespace Radegast.Gtk;
 
 internal sealed record ChatMessage(DateTime Timestamp, string Text, bool Outgoing,
-    UUID SenderId = default, string SenderName = "");
+    UUID SenderId = default, string SenderName = "")
+{
+    public static bool IsEmote(string text) => text.StartsWith("/me ", StringComparison.OrdinalIgnoreCase)
+        || text.StartsWith("/me's ", StringComparison.OrdinalIgnoreCase);
+
+    public static string Format(string sender, string text) =>
+        IsEmote(text) ? sender + text[3..] : $"{sender}: {text}";
+}
 
 internal abstract class ChatConversation(UUID id)
 {
@@ -29,7 +36,7 @@ internal abstract class ChatConversation(UUID id)
 
     internal static DateTime MessageTime(DateTime timestamp)
     {
-        // LibreMetaverse 3.1.5 constructs Unix timestamps as DateTime ticks.
+        // LibreMetaverse constructs Unix timestamps as DateTime ticks.
         if (timestamp.Year < 2000)
             return timestamp.Ticks is > 0 and <= uint.MaxValue
                 ? DateTimeOffset.FromUnixTimeSeconds(timestamp.Ticks).LocalDateTime : DateTime.Now;

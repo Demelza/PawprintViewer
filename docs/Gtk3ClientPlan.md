@@ -254,10 +254,9 @@ Headless checks use a fake clock to cover retry ordering, cancellation, independ
 accounts, authentication challenges and saving failures. The native settings
 check also exercises GTK controls, inventory replacement and logout cleanup.
 
-The GTK account disables LibreMetaverse 3.1.5's unused UDP scene texture pipeline
-before login. Its shutdown cancels a token that startup never replaces; after
-reconnect the master loop catches each cancelled delay and spins continuously,
-even with no texture requests. An isolated SDK reproduction measured about
+The GTK account disables the unused UDP scene texture pipeline before login.
+In LibreMetaverse 3.1.5 the worker spun continuously after reconnect because
+its delay token remained cancelled. An isolated reproduction on that version measured about
 10 ms of CPU per second before reconnect and 1055 ms per second afterward,
 returning to idle on shutdown. Map tiles use their separate HTTP service and
 HTTP appearance textures remain enabled. A regression check exercises real SDK

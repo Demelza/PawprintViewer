@@ -20,11 +20,15 @@ internal static class ReconnectChecks
         {
             for (var cycle = 0; cycle < 3; cycle++)
             {
-                h.Fixture.CapturePackets();
+                var packets = h.Fixture.CapturePackets();
                 // Exercise the SDK login subscribers, including its real texture
                 // pipeline. The usual harness connects at the NetCom layer only.
                 loginProgress.Invoke(client.Network, new object[] { new LoginProgressEventArgs(LoginStatus.Success, "Synthetic login", "") });
                 Check(h.Account.IsConnected, "The SDK success event did not connect the account");
+                h.Account.RequestGroups();
+                if (cycle == 0)
+                    Check(packets().OfType<LibreMetaverse.Packets.AgentDataUpdateRequestPacket>().Count() == 1,
+                        "Core and GTK both requested the group roster at login");
                 var worker = (Task?)workerField.GetValue(pipeline);
                 if (cycle > 0)
                     Check(worker == null, "Reconnect started the unused UDP texture worker with its cancelled delay token");

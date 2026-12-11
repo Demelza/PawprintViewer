@@ -16,6 +16,7 @@ internal sealed class SceneObjectDiscovery : IDisposable
     private readonly Dictionary<UUID, (Simulator Sim, DateTimeOffset Until)> _confirmed = new();
     private CancellationTokenSource _session = new();
     private ITimer? _timer;
+    private bool _awaitingLoginFacing;
     private bool _disposed;
 
     public SceneObjectDiscovery(GridClient client, TimeProvider? clock = null)
@@ -23,6 +24,7 @@ internal sealed class SceneObjectDiscovery : IDisposable
         _client = client;
         _clock = clock ?? TimeProvider.System;
         client.Settings.Agent.MultipleSims = true;
+        client.Settings.Agent.FastRegionCrossing = true;
         client.Settings.World.TrackObjects = true;
         client.Settings.World.AlwaysDecodeObjects = true;
         client.Settings.World.AlwaysRequestObjects = true;
@@ -234,8 +236,13 @@ internal sealed class SceneObjectDiscovery : IDisposable
     }
     private void OnMovement(object? _, PacketReceivedEventArgs e)
     {
-        if (e.Simulator != _client.Network.CurrentSim) return;
-        Refresh(arrival: ((AgentMovementCompletePacket)e.Packet).Data.Position);
+        var movement = ((AgentMovementCompletePacket)e.Packet).Data;
+        lock (_gate)
+        {
+            if (_disposed || e.Simulator != _client.Network.CurrentSim) return;
+            if (_awaitingLoginFacing) AdoptFacing(movement.LookAt);
+        }
+        Refresh(arrival: movement.Position);
     }
     private void OnKilled(object? _, PacketReceivedEventArgs e)
     {
@@ -247,7 +254,27 @@ internal sealed class SceneObjectDiscovery : IDisposable
             foreach (var id in _confirmed.Where(pair => pair.Value.Sim == e.Simulator).Select(pair => pair.Key).ToArray()) _confirmed.Remove(id);
         }
     }
-    private void OnLogin(object? _, LoginProgressEventArgs e) { if (e.Status == LoginStatus.Success) Start(); }
+    private void OnLogin(object? _, LoginProgressEventArgs e)
+    {
+        // GTK owns the movement callbacks instead of constructing a StateManager.
+        // Restore the server heading before sending our first camera update.
+        if (e.Status == LoginStatus.ConnectingToSim)
+        {
+            lock (_gate)
+            {
+                if (!_disposed) AdoptFacing(_client.Self.LookAt);
+            }
+        }
+        else if (e.Status == LoginStatus.Success) Start();
+    }
+
+    private void AdoptFacing(Vector3 lookAt)
+    {
+        _awaitingLoginFacing = !AvatarFacing.TryGetBodyRotation(lookAt, out var rotation);
+        if (_awaitingLoginFacing) return;
+        _client.Self.Movement.BodyRotation = rotation;
+        _client.Self.Movement.HeadRotation = rotation;
+    }
     private void OnSimChanged(object? _, SimChangedEventArgs e) { Stop(); Start(); }
     private void OnDisconnected(object? _, DisconnectedEventArgs e) => Stop();
 

@@ -47,10 +47,8 @@ internal sealed partial class AccountSession : IDisposable
     public AccountSession(Action<Action>? post = null, AccountSettingsStore? settingsStore = null, TimeProvider? clock = null,
         string? inventoryCacheDirectory = null)
     {
-        // This client has no scene textures; map tiles use their own HTTP source.
-        // LibreMetaverse 3.1.5 restarts its UDP texture loop with a cancelled
-        // delay token after reconnect, spinning at full CPU even with no requests.
-        // Disable that unused worker before the first SDK login event.
+        // Keep the unused scene texture worker off across login and reconnect.
+        // Map tiles use their own HTTP source.
         Client.Settings.TexturePipeline.Enabled = false;
         _post = post ?? GtkDispatch.Post;
         _settingsStore = settingsStore ?? new AccountSettingsStore();
@@ -152,7 +150,7 @@ internal sealed partial class AccountSession : IDisposable
         if (Rlv.Enabled)
         {
             var permissions = Rlv.Service.Permissions;
-            var emote = message.StartsWith("/me ", StringComparison.OrdinalIgnoreCase);
+            var emote = ChatMessage.IsEmote(message);
             if (emote && !permissions.CanEmote()) { OnRlvMessage("[RLV] Emotes are restricted."); return false; }
             var redirected = emote ? permissions.TryGetRedirEmoteChannels(out var channels) : permissions.TryGetRedirChatChannels(out channels);
             if (redirected)
@@ -239,6 +237,11 @@ internal sealed partial class AccountSession : IDisposable
     private void OnInstantMessage(object? sender, InstantMessageEventArgs e)
     {
         if (_disposed) return;
+        if (e.IM.Dialog == InstantMessageDialog.MessageFromObject)
+        {
+            ReceiveObjectMessage(e.IM);
+            return;
+        }
         ReceivePrivateInstantMessage(e.IM);
         ReceiveGroupInstantMessage(e.IM);
         ReceiveTeleportOffer(e.IM);
@@ -262,7 +265,9 @@ internal sealed partial class AccountSession : IDisposable
                 _friendPresence.Connected();
                 Name = Client.Self.Name;
                 Client.Self.RequestMuteList();
-                RequestGroups();
+                // NetCom already requested the roster. Keep the event-queue
+                // retry in case the simulator wasn't ready to answer yet.
+                _groupsRequested = !GroupsLoaded;
                 _ = RetrieveOfflineInstantMessagesAsync();
             }
             else if (status == LoginStatus.Failed)
@@ -338,21 +343,46 @@ internal sealed partial class AccountSession : IDisposable
     {
         if (e.Message == null || e.Type == ChatType.StartTyping || e.Type == ChatType.StopTyping)
             return;
+        if (e.SourceType == ChatSourceType.Object && IsObjectMuted(e.SourceID, e.FromName)) return;
         if (Rlv.TryHandleChat(e)) return;
         _post(() =>
         {
             if (_disposed) return;
             if (e.SourceType == ChatSourceType.Agent && IsResidentBlocked(e.SourceID)) return;
+            if (e.SourceType == ChatSourceType.Object && IsResidentBlocked(e.OwnerID)) return;
             var permissions = Rlv.Service.Permissions;
+            // The SDK recognizes only the space form when checking @recvemote.
             if (Rlv.Enabled && e.SourceType == ChatSourceType.Agent && e.SourceID != Client.Self.AgentID &&
-                !permissions.CanReceiveChat(e.Message, e.SourceID.Guid)) return;
+                !permissions.CanReceiveChat(ChatMessage.IsEmote(e.Message) ? "/me " : e.Message, e.SourceID.Guid)) return;
             var from = string.IsNullOrWhiteSpace(e.FromName) ? "System" : e.FromName;
             if (Rlv.Enabled && e.SourceType == ChatSourceType.Agent && e.SourceID != Client.Self.AgentID &&
                 !permissions.CanShowNames(e.SourceID.Guid)) from = "Resident";
             if (e.SourceType == ChatSourceType.Agent && !string.IsNullOrWhiteSpace(e.FromName))
                 RememberAvatarName(e.SourceID, e.FromName);
-            ChatLine?.Invoke(this, RedactText($"[{DateTime.Now:HH:mm}] {from}: {e.Message}"));
+            ChatLine?.Invoke(this, RedactText($"[{DateTime.Now:HH:mm}] {ChatMessage.Format(from, e.Message)}"));
             if (IsWornObjectMessage(e)) Notify(NotificationCategory.WornObjects, from, e.Message, e.SourceID);
+        });
+    }
+
+    private bool IsObjectMuted(UUID id, string name) => Client.Self.MuteList.Any(pair =>
+        (pair.Value.Flags & MuteFlags.TextChat) == 0 &&
+        (pair.Value.Type == MuteType.Object && id != UUID.Zero && pair.Value.ID == id ||
+         pair.Value.Type == MuteType.ByName && pair.Value.Name == name));
+
+    private void ReceiveObjectMessage(InstantMessage message)
+    {
+        // llInstantMessage carries the object's ID in the session field and its
+        // owner in the sender field. It is never a resident IM or RLV command.
+        if (string.IsNullOrEmpty(message.Message) ||
+            message.ToAgentID != UUID.Zero && message.ToAgentID != Client.Self.AgentID) return;
+        _post(() =>
+        {
+            if (_disposed || IsResidentBlocked(message.FromAgentID) ||
+                IsObjectMuted(message.IMSessionID, message.FromAgentName) ||
+                Rlv.Enabled && !Rlv.Service.Permissions.CanReceiveIM(message.Message, message.FromAgentID.Guid)) return;
+            var name = string.IsNullOrWhiteSpace(message.FromAgentName) ? "Object" : message.FromAgentName;
+            var time = ChatConversation.MessageTime(message.Timestamp);
+            ChatLine?.Invoke(this, RedactText($"[{time:HH:mm}] {ChatMessage.Format(name, message.Message)}"));
         });
     }
 

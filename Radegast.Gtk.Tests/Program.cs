@@ -21,6 +21,47 @@ if (args.Contains("--memory-smoke", StringComparer.Ordinal)) return NativeMemory
 // Integration checks for the GTK account adapter; no grid login or display is required.
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("Login restores avatar facing once, with a fallback for missing directions", ObjectDiscoveryChecks.LoginFacing),
+    ("Private object replies appear only in nearby chat and respect object, name, owner and IM restrictions", async () =>
+    {
+        using var a = new AccountSession(action => action());
+        using var f = new Fixture(a);
+        var owner = UUID.Random();
+        var id = UUID.Random();
+        var lines = new List<string>();
+        a.ChatLine += (_, line) => lines.Add(line);
+        var reply = f.PrivateIm(owner, "Fountain", "Coin accepted", InstantMessageDialog.MessageFromObject);
+        reply.MessageBlock.ID = id;
+        await ReceiveIm(f, reply);
+        Check(lines.Single().EndsWith("Fountain: Coin accepted") && a.Conversations.Count == 0 &&
+            a.UnreadInstantMessages == 0, "A script reply was lost or treated as a resident IM");
+        foreach (var mute in new[]
+        {
+            new MuteEntry { Type = MuteType.Object, ID = id },
+            new MuteEntry { Type = MuteType.ByName, Name = "Fountain" },
+            new MuteEntry { Type = MuteType.Resident, ID = owner }
+        })
+        {
+            a.Client.Self.MuteList["test"] = mute;
+            await ReceiveIm(f, reply);
+            Nearby("Fountain", ChatSourceType.Object, id, owner, "Coin accepted");
+            Check(lines.Count == 1, $"A {mute.Type} mute allowed an object message");
+        }
+        a.Client.Self.MuteList["test"].Flags = MuteFlags.TextChat;
+        Nearby("Fountain", ChatSourceType.Object, id, owner, "/me's water sparkles");
+        Check(lines.Count == 2 && lines.Last().EndsWith("Fountain's water sparkles"), "An allowed object emote was suppressed or misformatted");
+        await f.Command("@recvim=n,recvemote=n");
+        await ReceiveIm(f, reply);
+        Nearby("Alice", ChatSourceType.Agent, owner, owner, "/ME'S coat is blue");
+        Check(lines.Count == 2, "A private reply or possessive emote bypassed RLV");
+        Check(ChatMessage.Format("Alice", "/ME waves") == "Alice waves" &&
+            ChatMessage.Format("Alice", "/me's coat") == "Alice's coat" &&
+            ChatMessage.Format("Alice", "/menu") == "Alice: /menu", "IM formatting changed the emote separator or an unrelated command");
+
+        void Nearby(string name, ChatSourceType type, UUID source, UUID sender, string text) =>
+            typeof(AccountSession).GetMethod("OnChatReceived", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(a,
+                [null, new ChatEventArgs(f.Simulator, text, ChatAudibleLevel.Fully, ChatType.Normal, type, name, source, sender, Vector3.Zero)]);
+    }),
     ("Account storage uses safe per-avatar settings folders and migrates valid inventory caches", AccountStorageChecks.PathsAndMigration),
     ("IM transcripts persist directions, timestamps, Unicode and resolved filenames across writer restarts", AccountStorageChecks.TranscriptsAndNames),
     ("Conversation filename collisions and unsafe resident names cannot mix peers or escape account storage", AccountStorageChecks.CollisionsAndPathSafety),
