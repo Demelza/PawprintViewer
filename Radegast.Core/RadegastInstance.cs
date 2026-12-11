@@ -64,6 +64,19 @@ namespace Radegast
         /// </summary>
         public Dictionary<UUID, Group> Groups { get; private set; } = new Dictionary<UUID, Group>();
         private readonly object _groupsLock = new object();
+        // Last notice/profile flags the user set, kept until a membership update echoes them.
+        // Group is a struct, and a refresh that races the SetGroupAcceptNotices round-trip
+        // would otherwise put the previous flags back and notices would keep opening.
+        private readonly Dictionary<UUID, (bool AcceptNotices, bool ListInProfile)> _pendingNoticeSettings = new Dictionary<UUID, (bool AcceptNotices, bool ListInProfile)>();
+
+        /// <summary>
+        /// A copy of <see cref="Groups"/> that's safe to enumerate while group updates arrive
+        /// on the network thread
+        /// </summary>
+        public List<Group> GetGroups()
+        {
+            lock (_groupsLock) { return Groups.Values.ToList(); }
+        }
 
         #region Managers
         public StateManager State { get; private set; } = null!;
@@ -187,6 +200,17 @@ namespace Radegast
             State = new StateManager(this);
             MediaManager = new MediaManager(this);
             CommandsManager = new CommandsManager(this);
+
+            // Built-in chat commands (status, etc.) that live in this shared assembly - the UI
+            // projects (Radegast, RadegastVeles) each have their own additional commands loaded
+            // separately (Legacy via PluginManager scanning its own entry assembly; Veles via
+            // whatever registers its plugin-contributed commands), so this only needs to run once
+            // here rather than being duplicated in each.
+            foreach (var type in typeof(RadegastCommand).Assembly.GetTypes())
+            {
+                CommandsManager.LoadType(type);
+            }
+
             Movement = new RadegastMovement(this);
 
             InitializeClient(Client);
@@ -352,6 +376,7 @@ namespace Radegast
         private void InitializeClient(GridClient client)
         {
             client.Settings.Agent.MultipleSims = true;
+            client.Settings.Agent.FastRegionCrossing = true;
 
             client.Settings.World.UseInterpolationTimer = false;
             client.Settings.World.AlwaysRequestObjects = true;
@@ -448,7 +473,7 @@ namespace Radegast
             
             Client = new GridClient();
             InitializeClient(Client);
-            lock (_groupsLock) { Groups.Clear(); }
+            lock (_groupsLock) { Groups.Clear(); _pendingNoticeSettings.Clear(); }
 
             try
             {
@@ -591,15 +616,52 @@ namespace Radegast
         {
             if (e.Success)
             {
-                lock (_groupsLock) { Groups.Remove(e.GroupID); }
+                lock (_groupsLock)
+                {
+                    Groups.Remove(e.GroupID);
+                    _pendingNoticeSettings.Remove(e.GroupID);
+                }
             }
             Client.Groups.RequestCurrentGroups();
         }
 
         private void Groups_GroupDropped(object? sender, GroupDroppedEventArgs e)
         {
-            lock (_groupsLock) { Groups.Remove(e.GroupID); }
+            lock (_groupsLock)
+            {
+                Groups.Remove(e.GroupID);
+                _pendingNoticeSettings.Remove(e.GroupID);
+            }
             Client.Groups.RequestCurrentGroups();
+        }
+
+        /// <summary>
+        /// Save whether this avatar receives notices from <paramref name="groupId"/> and
+        /// whether the group is listed on the profile. Updates the local cache immediately
+        /// and tells the simulator. A membership refresh that still carries the old flags
+        /// does not undo the change.
+        /// </summary>
+        public void UpdateGroupNoticeSettings(UUID groupId, bool acceptNotices, bool listInProfile)
+        {
+            lock (_groupsLock)
+            {
+                _pendingNoticeSettings[groupId] = (acceptNotices, listInProfile);
+                GroupNotices.TryStore(Groups, groupId, acceptNotices, listInProfile);
+            }
+
+            Client.Groups.SetGroupAcceptNotices(groupId, acceptNotices, listInProfile);
+        }
+
+        /// <summary>
+        /// False when the sending group's membership has notices turned off.
+        /// Notices for a group we have not heard about yet are left alone.
+        /// </summary>
+        public bool ShouldPresentGroupNotice(InstantMessage msg)
+        {
+            lock (_groupsLock)
+            {
+                return GroupNotices.ShouldPresent(Groups, msg);
+            }
         }
 
         private void Groups_CurrentGroups(object? sender, CurrentGroupsEventArgs e)
@@ -615,7 +677,7 @@ namespace Radegast
                 {
                     foreach (var kv in e.Groups)
                     {
-                        Groups[kv.Key] = kv.Value;
+                        Groups[kv.Key] = GroupNotices.MergeMembership(kv.Key, kv.Value, _pendingNoticeSettings);
                     }
                 }
             }
